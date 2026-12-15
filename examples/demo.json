@@ -1,0 +1,55 @@
+{
+  "version": "synthetic-demo",
+  "vaults": {
+    "demo-vault": {
+      "name": "Demo vault - NOT real credentials",
+      "description": "Synthetic data only",
+      "folders": [
+        { "folderId": "accounts", "parentFolderId": null, "name": "Accounts" }
+      ],
+      "items": [
+        {
+          "itemId": "demo-login",
+          "state": 1,
+          "folderId": "accounts",
+          "files": [],
+          "data": {
+            "type": "login",
+            "metadata": {
+              "name": "Example Mail",
+              "note": "FAKE CREDENTIALS. Do not use this public example secret for a real account."
+            },
+            "content": {
+              "itemEmail": "alice@example.com",
+              "itemUsername": "alice-demo",
+              "password": "Fake-Only-<&>-123!",
+              "urls": ["https://example.com"],
+              "totpUri": "otpauth://totp/Example:alice%40example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example&algorithm=SHA1&digits=6&period=30",
+              "passkeys": []
+            },
+            "extraFields": [
+              {
+                "fieldName": "Recovery codes",
+                "type": "hidden",
+                "data": { "content": "DEMO-1111\nDEMO-2222" }
+              }
+            ]
+          }
+        },
+        {
+          "itemId": "demo-note",
+          "state": 1,
+          "data": {
+            "type": "note",
+            "metadata": {
+              "name": "Emergency instructions",
+              "note": "Keep the real backup in a safe.\nStore an encrypted digital export separately."
+            },
+            "content": {},
+            "extraFields": []
+          }
+        }
+      ]
+    }
+  }
+}

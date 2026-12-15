@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+*.html
+*.pdf
+*.zip
+*.pgp
+*.json
+!package.json
+!package-lock.json
+!tsconfig.json
+!examples/demo.json
