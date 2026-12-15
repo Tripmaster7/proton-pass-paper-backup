@@ -114,7 +114,12 @@ const otpStyle = `
 // The entry name is only a fallback: a code without any label could not be identified.
 function entryLabel(entry: Entry): string {
   const urls = entry.fields.filter((field) => field.label === 'URL').map((field) => escape(field.value));
-  return urls.join('<br>') || escape(entry.name || '(unnamed)');
+  const title = urls.join('<br>') || escape(entry.name || '(unnamed)');
+  // Many logins have only an email address, which then serves as the username.
+  const user = ['Username', 'Username (legacy)', 'Email', 'Email (legacy)']
+    .map((label) => entry.fields.find((field) => field.label === label)?.value)
+    .find((value) => value?.trim());
+  return user ? `${title}<br><strong>${escape(user)}</strong>` : title;
 }
 
 export function renderOtpHtml(backup: Backup): string {

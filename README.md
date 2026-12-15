@@ -10,6 +10,14 @@ This project is not affiliated with Proton and has not been independently securi
 - Node.js **22.18 or newer** and npm.
 - Run in a private, non-cloud-synced directory on a trusted computer.
 
+Install the `passpaper` command from npm:
+
+```powershell
+npm install -g proton-pass-paper-backup
+```
+
+Or build it from source:
+
 ```powershell
 npm ci
 npm run build
@@ -34,8 +42,8 @@ Or run TypeScript directly, without building:
 npm start -- "D:\private\data.json" -o "D:\private\backup.html"
 ```
 
-After installing the package globally or linking it, the same entry point is
-available as the shorter command:
+After installing from npm, or running `npm link` in the source folder, the same
+entry point is available from any folder as the shorter command:
 
 ```powershell
 passpaper "D:\private\data.json" -o "D:\private\backup.html"
@@ -48,9 +56,9 @@ node .\dist\passpaper.js "D:\private\data.json" -o "D:\private\otp.html" --OTP
 ```
 
 This creates a compact list of scannable QR codes, each with only its website URL
-(or the entry name if it has no URL). Passwords, usernames, notes and written
-secrets are left out, but **each QR code contains its 2FA secret** and usually the
-account name. OTP values that cannot become a QR code are listed at the end
+(or the entry name if it has no URL) and username (or email address if it has no
+username). Passwords, notes and written secrets are left out, but **each QR code
+contains its 2FA secret**. OTP values that cannot become a QR code are listed at the end
 without their value; use the full backup for those.
 
 The destination is required and **must not exist**. Input is validated and QR codes

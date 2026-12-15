@@ -11,7 +11,8 @@ Everything runs locally. No network requests are made.
 
   --output, -o   Required destination. Existing files are never overwritten.
   --OTP          Only export a compact list of scannable OTP QR codes, each with
-                 its website URL (or the entry name if it has no URL).
+                 its website URL (or the entry name if it has no URL) and
+                 username (or email if it has no username).
   --help, -h     Show this help.
 
 The output contains PLAINTEXT passwords and 2FA secrets.

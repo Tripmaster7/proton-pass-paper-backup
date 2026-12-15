@@ -1,7 +1,6 @@
 {
   "name": "proton-pass-paper-backup",
-  "version": "1.0.1",
-  "private": true,
+  "version": "1.1.0",
   "description": "Offline Proton Pass JSON to printable HTML with authenticator QR codes.",
   "type": "module",
   "bin": {
@@ -13,7 +12,8 @@
   "scripts": {
     "build": "tsc",
     "start": "node src/passpaper.ts",
-    "test": "npm run build && node --test"
+    "test": "npm run build && node --test",
+    "prepublishOnly": "npm test"
   },
   "dependencies": {
     "qrcode": "^1.5.4"
@@ -25,5 +25,13 @@
     "pngjs": "^7.0.0",
     "typescript": "^5.9.0"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "files": [
+    "dist",
+    "examples"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Tripmaster7/proton-pass-paper-backup.git"
+  }
 }

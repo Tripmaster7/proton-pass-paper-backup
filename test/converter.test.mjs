@@ -300,22 +300,24 @@ test('all warnings are listed at the end with their entry number', async () => {
   assert.match(renderHtml(await convert(JSON.stringify(demo))), /No warnings\./);
 });
 
-test('OTP list contains only URLs and QR codes, and names OTPs without a QR code', async () => {
+test('OTP list contains only URLs, usernames and QR codes, and names OTPs without a QR code', async () => {
   const data = fixture();
   const note = data.vaults['demo-vault'].items[1];
   note.data.extraFields = [{ fieldName: 'x', type: 'totp', data: { totpUri: 'GEZDGNBVGY3TQOJQ' } }];
   const broken = structuredClone(login(demo));
   broken.data.content.urls = ['https://broken.example/?a=1&b=<2>'];
+  broken.data.content.itemUsername = '';
+  broken.data.content.itemEmail = 'b<ob@example.com';
   broken.data.content.totpUri = 'steam://BROKEN-VALUE';
   data.vaults['demo-vault'].items.push(broken);
   const backup = await convert(JSON.stringify(data));
   const html = renderOtpHtml(backup);
   assert.equal(html.match(/<img /g).length, 2);
   for (const otp of backup.vaults[0].entries.flatMap((entry) => entry.otps)) assert.ok(html.includes(otp.image));
-  assert.match(html, /<figcaption>https:\/\/example\.com<\/figcaption>/);
+  assert.match(html, /<figcaption>https:\/\/example\.com<br><strong>alice-demo<\/strong><\/figcaption>/);
   assert.match(html, /<figcaption>Emergency instructions<\/figcaption>/);
-  assert.match(html, /No QR code possible \(1\)[^]*<li>https:\/\/broken\.example\/\?a=1&amp;b=&lt;2&gt;<\/li>/);
-  assert.doesNotMatch(html, /Fake-Only|alice|GEZDGNBV|DEMO-1111|FAKE CREDENTIALS|Example Mail|BROKEN-VALUE/);
+  assert.match(html, /No QR code possible \(1\)[^]*<li>https:\/\/broken\.example\/\?a=1&amp;b=&lt;2&gt;<br><strong>b&lt;ob@example\.com<\/strong><\/li>/);
+  assert.doesNotMatch(html, /Fake-Only|alice@|GEZDGNBV|DEMO-1111|FAKE CREDENTIALS|Example Mail|BROKEN-VALUE/);
 });
 
 test('CLI --OTP writes the OTP list and refuses exports without OTPs', async (t) => {
