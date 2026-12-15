@@ -172,3 +172,7 @@ The input structure follows Proton's public
 [export types](https://github.com/ProtonMail/WebClients/blob/main/packages/pass/lib/export/types.ts),
 [export selector](https://github.com/ProtonMail/WebClients/blob/main/packages/pass/store/selectors/export.ts),
 and [item definitions](https://github.com/ProtonMail/WebClients/blob/main/packages/pass/types/data/items.ts).
+
+## License
+
+[MIT](LICENSE)

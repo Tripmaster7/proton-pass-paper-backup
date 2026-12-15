@@ -1,6 +1,6 @@
 {
   "name": "proton-pass-paper-backup",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Offline Proton Pass JSON to printable HTML with authenticator QR codes.",
   "type": "module",
@@ -24,5 +24,6 @@
     "jsqr": "^1.4.0",
     "pngjs": "^7.0.0",
     "typescript": "^5.9.0"
-  }
+  },
+  "license": "MIT"
 }
