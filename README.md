@@ -41,6 +41,18 @@ available as the shorter command:
 passpaper "D:\private\data.json" -o "D:\private\backup.html"
 ```
 
+To move only your 2FA setup to another authenticator app, add `--OTP`:
+
+```powershell
+node .\dist\passpaper.js "D:\private\data.json" -o "D:\private\otp.html" --OTP
+```
+
+This creates a compact list of scannable QR codes, each with only its website URL
+(or the entry name if it has no URL). Passwords, usernames, notes and written
+secrets are left out, but **each QR code contains its 2FA secret** and usually the
+account name. OTP values that cannot become a QR code are listed at the end
+without their value; use the full backup for those.
+
 The destination is required and **must not exist**. Input is validated and QR codes
 are generated before output is created. Errors use a nonzero exit code.
 Logs contain counts and structural errors, not credential values.
@@ -56,6 +68,10 @@ Open the HTML locally in a browser and print:
    code matches Proton Pass. For HOTP, be careful not to advance counters on the
    production account while testing. Authenticator support for non-default settings varies.
 
+The print layout uses compact margins and spacing. Full setup URIs remain in the
+HTML but are hidden when printing; the written secret and OTP settings provide a
+smaller manual fallback. Disable browser header/footer printing and use 100% scale.
+
 ### Safe demonstration
 
 The included example is entirely synthetic and contains a public test secret:
@@ -70,23 +86,35 @@ Never use its passwords or secret for an actual account.
 ## What is preserved
 
 - Vault grouping and folder paths; entries remain in export order.
+- Export-level metadata such as `userId`, vault descriptions/displays, and
+  synchronization fields is ignored. Nullable optional item metadata, including
+  `aliasEmail: null` and `folderId: null`, is treated as absent.
 - Login email (`itemEmail`), username (`itemUsername`), password, and URLs.
   Legacy `email`/`username` fields are also displayed if present.
-- Notes, aliases, custom fields, and non-login content. Rich/non-login fields
-  and newer `autofillUrls` are printed as formatted JSON to avoid silently
-  discarding values or URL modes.
+- Notes, aliases, custom fields, and non-login content. Values are printed
+  literally under their field names; only unrecognized item types and additional
+  item data are printed as formatted JSON, where `\\`, `\"` and `\n` are escapes. Newer
+  `autofillUrls` are displayed as URLs without redundant raw JSON or URL modes.
 - TOTP and HOTP setup URIs in content and custom fields, including nested sections.
-  QR codes encode the **original URI unchanged**; the written secret and algorithm,
+  QR codes encode valid **original URIs unchanged**; the written secret and algorithm,
   digits, period/counter, and URI provide manual recovery information.
   Bare Base32 values become standard TOTP URIs (SHA1, six digits, 30 seconds).
-- Trashed entries, explicitly labelled. Nothing is filtered out by default.
+  Stray spaces and letter case are normalized when needed to create a QR code; the
+  original value is then printed as well.
+- Unsupported or malformed OTP formats (including app-specific schemes) are
+  retained verbatim with an entry warning when a QR cannot be generated. The
+  remainder of the vault still converts.
+- All entry warnings are repeated in one list at the end, with entry numbers.
+- Trashed entries are excluded. Active entries retain export order.
 - Password whitespace is not trimmed. Passwords containing whitespace/control
   characters additionally receive a JSON-string representation for disambiguation.
-  JSON quotes and escapes are notation, not literal password characters.
+  JSON quotes and escapes are notation, not literal password characters. Other
+  fields get the same treatment for invisible characters and unusual whitespace.
 
 QR codes have a four-module quiet zone, error correction M, and at least 0.5 mm
 per module at actual print size. Dense codes grow rather than being squeezed
-into an unreadably small box. Test the physical printout with your scanner.
+into an unreadably small box. The surrounding layout is compact, but QR codes are
+not scaled down to save paper. Test the physical printout with your scanner.
 
 ## Limits and failure behavior
 
@@ -97,8 +125,9 @@ into an unreadably small box. Test the physical printout with your scanner.
 - Alias addresses are reference information; restoring an alias service requires
   its provider/account.
 - Unknown item types retain their content as JSON with a warning.
-- Malformed fields and invalid/unsupported OTP settings fail conversion rather
-  than silently producing incomplete recovery codes. Supported OTP algorithms
+- Structurally malformed fields and input that is not valid UTF-8 fail conversion
+  rather than silently producing an incomplete backup. Unrecognized item states
+  and missing folders only produce entry warnings. Supported OTP algorithms
   are SHA1/SHA256/SHA512, with six or eight digits. Steam and other proprietary OTP
   formats are not supported.
 - The export `version` is an application version, not a fixed schema version.

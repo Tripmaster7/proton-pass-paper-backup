@@ -2,14 +2,16 @@
 import { open, readFile, unlink } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { convert } from './converter.ts';
-import { renderHtml } from './html.ts';
+import { renderHtml, renderOtpHtml } from './html.ts';
 
-const help = `Usage: passpaper <data.json> --output <backup.html>
+const help = `Usage: passpaper <data.json> --output <backup.html> [--OTP]
 
 Convert an unencrypted Proton Pass JSON export to self-contained printable HTML.
 Everything runs locally. No network requests are made.
 
   --output, -o   Required destination. Existing files are never overwritten.
+  --OTP          Only export a compact list of scannable OTP QR codes, each with
+                 its website URL (or the entry name if it has no URL).
   --help, -h     Show this help.
 
 The output contains PLAINTEXT passwords and 2FA secrets.
@@ -25,7 +27,12 @@ async function main(): Promise<void> {
   let args;
   try {
     args = parseArgs({
-      options: { output: { type: 'string', short: 'o' }, help: { type: 'boolean', short: 'h' } },
+      options: {
+        output: { type: 'string', short: 'o' },
+        OTP: { type: 'boolean' },
+        otp: { type: 'boolean' },
+        help: { type: 'boolean', short: 'h' },
+      },
       allowPositionals: true, strict: true,
     });
   } catch {
@@ -40,15 +47,26 @@ async function main(): Promise<void> {
   if (args.positionals.length !== 1 || !input || !output) {
     throw new Error('Supply one JSON input and --output <backup.html>. Run with --help for usage.');
   }
-  process.stderr.write('Warning: the generated HTML contains plaintext passwords and 2FA secrets.\n');
-  let source: string;
+  const otpOnly = args.values.OTP || args.values.otp;
+  process.stderr.write(`Warning: the generated HTML contains plaintext ${otpOnly ? '' : 'passwords and '}2FA secrets.\n`);
+  let bytes: Uint8Array;
   try {
-    source = await readFile(input, 'utf8');
+    bytes = await readFile(input);
   } catch (error) {
     throw new Error(`Unable to read input (${code(error)}).`);
   }
+  let source: string;
+  try {
+    // Non-fatal decoding would silently replace characters inside passwords.
+    source = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error('Input is not valid UTF-8. Use the original, unmodified data.json. No output was generated.');
+  }
   const backup = await convert(source);
-  const html = renderHtml(backup);
+  if (otpOnly && backup.otpCount + backup.failedOtpCount === 0) {
+    throw new Error('The export contains no OTP entries. No output was generated.');
+  }
+  const html = otpOnly ? renderOtpHtml(backup) : renderHtml(backup);
   const handle = await open(output, 'wx', 0o600).catch((error: unknown) => {
     throw new Error(`Unable to create output (${code(error)}). Existing files are never overwritten.`);
   });
@@ -64,9 +82,16 @@ async function main(): Promise<void> {
     }
     throw new Error(`Output write failed (${code(error)}). Incomplete output removed.`);
   }
+  if (otpOnly) {
+    process.stdout.write(`Created OTP list: ${backup.otpCount} QR codes.\n`);
+    if (backup.failedOtpCount) {
+      process.stderr.write(`${backup.failedOtpCount} OTP values could not be converted to a QR code. They are listed at the end; use the full backup for their setup values.\n`);
+    }
+    return;
+  }
   process.stdout.write(`Created backup: ${backup.itemCount} entries, ${backup.otpCount} QR codes, ${backup.warningCount} entry warnings.\n`);
   if (backup.warningCount) {
-    process.stderr.write('Review the warnings printed beside affected entries before relying on this backup.\n');
+    process.stderr.write('Review the warnings beside affected entries, also listed at the end, before relying on this backup.\n');
   }
 }
 

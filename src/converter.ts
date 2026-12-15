@@ -19,10 +19,11 @@ export interface Otp {
 export interface Entry {
   name: string;
   type: string;
-  trashed: boolean;
   folder: string;
   fields: Field[];
   otps: Otp[];
+  /** OTP values for which no QR code could be generated. */
+  failedOtps: number;
   warnings: string[];
 }
 
@@ -36,6 +37,7 @@ export interface Backup {
   vaults: Vault[];
   itemCount: number;
   otpCount: number;
+  failedOtpCount: number;
   warningCount: number;
 }
 
@@ -58,7 +60,7 @@ function text(value: unknown, path: string): string {
 }
 
 function optionalText(value: unknown, path: string): string {
-  return value === undefined ? '' : text(value, path);
+  return value === undefined || value === null ? '' : text(value, path);
 }
 
 function array(value: unknown, path: string): unknown[] {
@@ -72,6 +74,17 @@ function base32(value: string, path: string): string {
     invalid(path, 'invalid Base32 OTP secret');
   }
   return unpadded.toUpperCase();
+}
+
+// Repairs harmless formatting differences; a strictly valid value is returned unchanged.
+function normalizeOtp(value: string): string {
+  const trimmed = value.trim();
+  if (!/^otpauth:\/\//i.test(trimmed)) return trimmed.replace(/\s+/g, '');
+  return trimmed
+    .replace(/^otpauth:\/\/[^/?#]*/i, (prefix) => prefix.toLowerCase())
+    .replace(/([?&]secret=)([^&#]*)/g, (_, key: string, secret: string) => key + secret.replace(/\s|%20|\+/g, ''))
+    .replace(/([?&]algorithm=)([^&#]*)/g, (_, key: string, algorithm: string) => key + algorithm.toUpperCase())
+    .replaceAll(' ', '%20');
 }
 
 async function otp(value: string, label: string, name: string, path: string): Promise<Otp> {
@@ -128,27 +141,102 @@ async function otp(value: string, label: string, name: string, path: string): Pr
   return { label, uri, secret, settings, image, sizeMm };
 }
 
-async function collectOtps(value: unknown, path: string, name: string, label: string): Promise<Otp[]> {
-  if (value === null || typeof value !== 'object') return [];
-  const results: Otp[] = [];
+function memberLabel(label: string, key: string | number, child: unknown): string {
+  let part: string;
+  if (typeof key === 'number') {
+    const name = isObject(child) ? child.fieldName || child.sectionName : undefined;
+    part = typeof name === 'string' ? name : String(key + 1);
+  } else if (['data', 'sections', 'sectionFields', 'extraFields'].includes(key) && typeof child === 'object') {
+    part = '';
+  } else {
+    const words = key.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
+    part = words.charAt(0).toUpperCase() + words.slice(1);
+  }
+  return [label, part].filter(Boolean).join(' / ');
+}
+
+// Lists every value as literal text, so nothing has to be unescaped by hand.
+// OTP values are skipped here because collectOtps handles them.
+function flatten(value: unknown, label: string): Field[] {
+  if (value === null || value === undefined || value === '') return [];
+  if (typeof value !== 'object') return [{ label, value: String(value) }];
+  if (Array.isArray(value)) {
+    return value.flatMap((child, index) => flatten(child, memberLabel(label, index, child)));
+  }
+  const members = value as JsonObject;
+  const isCustomField = typeof members.fieldName === 'string' && isObject(members.data);
+  if (isCustomField && (members.data as JsonObject).content === '' && Object.keys(members.data as JsonObject).length === 1) {
+    return [{ label: `${label} (empty)`, value: '' }];
+  }
+  return Object.entries(members).flatMap(([key, child]) => {
+    if (key === 'totpUri') return [];
+    if (isCustomField && ['fieldName', 'type'].includes(key)) return [];
+    if (key === 'sectionName' && Array.isArray(members.sectionFields)) return [];
+    // The value of a custom field is labelled with the field name alone.
+    if (key === 'content' && typeof child === 'string' && Object.keys(members).length === 1 && label) {
+      return flatten(child, label);
+    }
+    return flatten(child, memberLabel(label, key, child));
+  });
+}
+
+function jsonString(value: string): string {
+  return JSON.stringify(value).replace(/[^\x20-\x7e]/gu, (character) =>
+    character.split('').map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`).join(''));
+}
+
+// Ordinary spaces and line breaks are expected in general text, unlike in passwords.
+function hasHiddenCharacters(value: string): boolean {
+  const lines = value.replaceAll('\r\n', '\n');
+  return /[^\S \n]|(?!\n)\p{C}/u.test(lines) || (!lines.includes('\n') && /^ | $| {2}/.test(lines));
+}
+
+interface OtpCollection {
+  otps: Otp[];
+  retained: Field[];
+  failed: number;
+  warnings: string[];
+}
+
+async function collectOtps(value: unknown, path: string, name: string, label: string): Promise<OtpCollection> {
+  if (value === null || typeof value !== 'object') return { otps: [], retained: [], failed: 0, warnings: [] };
+  const results: OtpCollection = { otps: [], retained: [], failed: 0, warnings: [] };
   const members = Array.isArray(value) ? value.entries() : Object.entries(value);
   for (const [key, child] of members) {
     const childPath = `${path}.${key}`;
     if (key === 'passkeys') continue;
     if (key === 'totpUri') {
-      const uri = text(child, childPath);
-      if (uri !== '') results.push(await otp(uri, label, name, childPath));
+      const uri = optionalText(child, childPath);
+      if (uri !== '') {
+        try {
+          const normalized = normalizeOtp(uri);
+          results.otps.push(await otp(normalized, label, name, childPath));
+          if (normalized !== uri) {
+            results.retained.push({ label: `${label} original value (QR uses a normalized copy)`, value: uri });
+          }
+        } catch {
+          results.failed += 1;
+          results.retained.push({ label: `${label} setup value (no QR generated)`, value: uri });
+          results.warnings.push(
+            'OTP value is unsupported or malformed: retained exactly as written, but no QR code was generated. Configure it manually and compare the first code with Proton Pass.',
+          );
+        }
+      }
     } else {
-      results.push(...await collectOtps(child, childPath, name, `${label} / ${key}`));
+      const nested = await collectOtps(child, childPath, name, memberLabel(label, key, child));
+      results.otps.push(...nested.otps);
+      results.retained.push(...nested.retained);
+      results.failed += nested.failed;
+      results.warnings.push(...nested.warnings);
     }
   }
   return results;
 }
 
-function folderName(vault: JsonObject, folderId: unknown, path: string): string {
+function folderName(vault: JsonObject, folderId: unknown, path: string, warnings: string[]): string {
   if (folderId === undefined || folderId === null || folderId === '') return '';
   const id = text(folderId, `${path}.folderId`);
-  const folders = array(vault.folders, `${path}.vault.folders`);
+  const folders = array(vault.folders ?? [], `${path}.vault.folders`);
   const byId = new Map<string, { name: string; parent: string }>();
   folders.forEach((value, index) => {
     const p = `${path}.vault.folders[${index}]`;
@@ -167,7 +255,10 @@ function folderName(vault: JsonObject, folderId: unknown, path: string): string 
     if (seen.has(current)) invalid(path, 'folder hierarchy contains a cycle');
     seen.add(current);
     const folder = byId.get(current);
-    if (!folder) invalid(path, 'item references a missing folder');
+    if (!folder) {
+      warnings.push('Folder information is incomplete in the export. Check the location of this entry manually.');
+      break;
+    }
     names.unshift(folder.name);
     current = folder.parent;
   }
@@ -182,15 +273,25 @@ async function entry(value: unknown, vault: JsonObject, path: string): Promise<E
   const name = text(metadata.name, `${path}.data.metadata.name`);
   const type = text(data.type, `${path}.data.type`);
   const warnings: string[] = [];
-  if (!['login', 'note', 'alias', 'creditCard', 'identity', 'sshKey', 'wifi', 'custom'].includes(type)) {
+  const knownType = ['login', 'note', 'alias', 'creditCard', 'identity', 'sshKey', 'wifi', 'custom'].includes(type);
+  if (!knownType) {
     warnings.push('Unrecognized item type: content retained as JSON. Check this entry manually.');
   }
   if (item.state !== undefined && item.state !== 1 && item.state !== 2) {
-    invalid(`${path}.state`, 'unsupported item state');
+    warnings.push('Unrecognized item state: entry included. Check whether it is active or trashed.');
   }
   const fields: Field[] = [];
   const add = (label: string, value: string) => {
     if (value !== '') fields.push({ label, value });
+  };
+  const addAll = (additions: Field[]) => {
+    for (const field of additions) {
+      fields.push(field);
+      if (hasHiddenCharacters(field.value)) {
+        add(`${field.label} (JSON string; includes surrounding quotes)`, jsonString(field.value));
+        warnings.push(`"${field.label}" contains unusual whitespace or invisible characters. Use its JSON string to disambiguate exact characters.`);
+      }
+    }
   };
   const remaining = { ...content };
   if (type === 'login') {
@@ -201,9 +302,7 @@ async function entry(value: unknown, vault: JsonObject, path: string): Promise<E
       const value = optionalText(content[key], `${path}.data.content.${key}`);
       add(label, value);
       if (key === 'password' && /[\s\p{C}]/u.test(value)) {
-        const exact = JSON.stringify(value).replace(/[^\x20-\x7e]/gu, (character) =>
-          character.split('').map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`).join(''));
-        add('Password (JSON string; includes surrounding quotes)', exact);
+        add('Password (JSON string; includes surrounding quotes)', jsonString(value));
         warnings.push('Password contains whitespace or control characters. Use its JSON string to disambiguate exact characters.');
       }
       delete remaining[key];
@@ -214,6 +313,15 @@ async function entry(value: unknown, vault: JsonObject, path: string): Promise<E
       });
       delete remaining.urls;
     }
+    if (content.autofillUrls !== undefined) {
+      const urls = array(content.autofillUrls, `${path}.data.content.autofillUrls`);
+      urls.forEach((value, index) => {
+        const autofill = object(value, `${path}.data.content.autofillUrls[${index}]`);
+        const url = text(autofill.url, `${path}.data.content.autofillUrls[${index}].url`);
+        if (!fields.some((field) => field.label === 'URL' && field.value === url)) add('URL', url);
+      });
+      delete remaining.autofillUrls;
+    }
     if (content.passkeys !== undefined) {
       if (array(content.passkeys, `${path}.data.content.passkeys`).length) {
         warnings.push('Passkeys are NOT recoverable from this paper backup. Keep a separate supported backup.');
@@ -223,11 +331,11 @@ async function entry(value: unknown, vault: JsonObject, path: string): Promise<E
     delete remaining.totpUri;
   }
   add('Alias email', optionalText(item.aliasEmail, `${path}.aliasEmail`));
-  if (Object.keys(remaining).length) add('Content / additional fields (JSON)', JSON.stringify(remaining, null, 2));
+  if (knownType) addAll(flatten(remaining, ''));
+  else if (Object.keys(remaining).length) add('Content / additional fields (JSON)', JSON.stringify(remaining, null, 2));
   add('Notes', optionalText(metadata.note, `${path}.data.metadata.note`));
   if (data.extraFields !== undefined) {
-    const extras = array(data.extraFields, `${path}.data.extraFields`);
-    if (extras.length) add('Custom fields (JSON)', JSON.stringify(extras, null, 2));
+    addAll(flatten(array(data.extraFields, `${path}.data.extraFields`), 'Custom'));
   }
   const otherData = Object.fromEntries(
     Object.entries(data).filter(([key]) => !['type', 'content', 'metadata', 'extraFields', 'platformSpecific'].includes(key)),
@@ -239,14 +347,15 @@ async function entry(value: unknown, vault: JsonObject, path: string): Promise<E
   if (item.files !== undefined && array(item.files, `${path}.files`).length) {
     warnings.push('File attachments are NOT included. Back up the original files separately.');
   }
+  const contentOtps = await collectOtps(content, `${path}.data.content`, name, '2FA');
+  const customOtps = await collectOtps(data.extraFields, `${path}.data.extraFields`, name, 'Custom 2FA');
+  fields.push(...contentOtps.retained, ...customOtps.retained);
+  warnings.push(...contentOtps.warnings, ...customOtps.warnings);
   return {
     name, type, fields, warnings,
-    trashed: item.state === 2,
-    folder: folderName(vault, item.folderId, path),
-    otps: [
-      ...await collectOtps(content, `${path}.data.content`, name, '2FA'),
-      ...await collectOtps(data.extraFields, `${path}.data.extraFields`, name, 'Custom 2FA'),
-    ],
+    folder: folderName(vault, item.folderId, path, warnings),
+    otps: [...contentOtps.otps, ...customOtps.otps],
+    failedOtps: contentOtps.failed + customOtps.failed,
   };
 }
 
@@ -267,13 +376,18 @@ export async function convert(source: string): Promise<Backup> {
     const name = text(raw.name, `${path}.name`);
     const items = array(raw.items, `${path}.items`);
     const entries: Entry[] = [];
-    for (const [i, item] of items.entries()) entries.push(await entry(item, raw, `${path}.items[${i}]`));
+    for (const [i, item] of items.entries()) {
+      const candidate = object(item, `${path}.items[${i}]`);
+      if (candidate.state === 2) continue;
+      entries.push(await entry(candidate, raw, `${path}.items[${i}]`));
+    }
     vaults.push({ name, entries });
   }
   const entries = vaults.flatMap((vault) => vault.entries);
   return {
     version, vaults, itemCount: entries.length,
     otpCount: entries.reduce((sum, item) => sum + item.otps.length, 0),
+    failedOtpCount: entries.reduce((sum, item) => sum + item.failedOtps, 0),
     warningCount: entries.reduce((sum, item) => sum + item.warnings.length, 0),
   };
 }

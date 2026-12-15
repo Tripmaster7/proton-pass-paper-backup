@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import jsQR from 'jsqr';
 import { PNG } from 'pngjs';
 import { convert } from '../dist/converter.js';
-import { renderHtml } from '../dist/html.js';
+import { renderHtml, renderOtpHtml } from '../dist/html.js';
 
 const demo = JSON.parse(await readFile(new URL('../examples/demo.json', import.meta.url), 'utf8'));
 const fixture = () => structuredClone(demo);
@@ -38,8 +38,9 @@ test('real Proton field names, notes, custom fields and folder hierarchy survive
   ]) {
     assert.equal(entry.fields.find((field) => field.label === label).value, expected);
   }
-  assert.match(entry.fields.find((field) => field.label === 'Custom fields (JSON)').value, /DEMO-1111\\nDEMO-2222/);
-  assert.match(entry.fields.find((field) => field.label.startsWith('Content')).value, /other\.example\.com/);
+  assert.equal(entry.fields.find((field) => field.label === 'Custom / Recovery codes').value, 'DEMO-1111\nDEMO-2222');
+  assert.equal(entry.fields.filter((field) => field.label === 'URL').map((field) => field.value).includes('https://other.example.com'), true);
+  assert.ok(entry.fields.every((field) => !field.label.startsWith('Content')));
   assert.match(backup.vaults[0].entries[1].fields[0].value, /\n/);
 });
 
@@ -73,11 +74,6 @@ test('malformed structure and OTP data fail without leaking credential values', 
     (data) => { data.vaults = []; },
     (data) => { login(data).data.content.password = 123; },
     (data) => { login(data).data.content.urls = [123]; },
-    (data) => { login(data).data.content.totpUri = 'secret-value-not-base32'; },
-    (data) => { login(data).data.content.totpUri = 'otpauth://totp/Test?secret=GEZDGNBV&secret=GEZDGNBV'; },
-    (data) => { login(data).data.content.totpUri = 'otpauth://totp/Test?secret=GEZDGNBV&period=0'; },
-    (data) => { login(data).data.content.totpUri = 'otpauth://totp/Test?secret=GEZDGNBV&algorithm=MD5'; },
-    (data) => { login(data).data.content.totpUri = 'otpauth://hotp/Test?secret=GEZDGNBV'; },
     (data) => { data.vaults['demo-vault'].folders[0].parentFolderId = 'accounts'; },
   ]) {
     const data = fixture();
@@ -92,6 +88,28 @@ test('malformed structure and OTP data fail without leaking credential values', 
     assert.doesNotMatch(error.message, /DO-NOT-LOG/);
     return true;
   });
+});
+
+test('unsupported and malformed OTP values are retained with warnings instead of stopping export', async () => {
+  const data = fixture();
+  const values = [
+    'secret-value-not-base32',
+    'otpauth://steam/Example?secret=GEZDGNBVGY3TQOJQ',
+    'otpauth://totp/Test?secret=GEZDGNBV&secret=GEZDGNBV',
+    'otpauth://totp/Test?secret=GEZDGNBV&period=0',
+    'otpauth://totp/Test?secret=GEZDGNBV&algorithm=MD5',
+    'otpauth://hotp/Test?secret=GEZDGNBV',
+  ];
+  for (const value of values) {
+    const copy = fixture();
+    login(copy).data.content.totpUri = value;
+    const backup = await convert(JSON.stringify(copy));
+    const item = backup.vaults[0].entries[0];
+    assert.equal(item.otps.length, 0);
+    assert.equal(item.warnings.length, 1);
+    assert.equal(item.fields.find((field) => field.label.includes('no QR generated')).value, value);
+    assert.match(renderHtml(backup), /unsupported or malformed/);
+  }
 });
 
 test('HTML is self-contained and escapes malicious text without trimming credentials', async () => {
@@ -113,7 +131,7 @@ test('HTML is self-contained and escapes malicious text without trimming credent
   assert.match(html, /src="data:image\/png;base64,/);
 });
 
-test('unsupported recovery material and item types are explicit, trash is retained', async () => {
+test('unsupported recovery material and item types are explicit, trash is excluded', async () => {
   const data = fixture();
   login(data).files = ['attachment.pdf'];
   login(data).data.content.passkeys = [{ content: 'PRIVATE-PASSKEY-MATERIAL' }];
@@ -121,14 +139,27 @@ test('unsupported recovery material and item types are explicit, trash is retain
   data.vaults['demo-vault'].items[1].data.type = 'future-type';
   data.vaults['demo-vault'].items[1].data.content = { futureSecret: 'retained' };
   const backup = await convert(JSON.stringify(data));
-  assert.equal(backup.itemCount, 2);
-  assert.equal(backup.warningCount, 3);
+  assert.equal(backup.itemCount, 1);
+  assert.equal(backup.warningCount, 1);
   const html = renderHtml(backup);
-  assert.match(html, /Passkeys are NOT recoverable/);
-  assert.match(html, /attachments are NOT included/);
-  assert.match(html, /TRASHED/);
+  assert.doesNotMatch(html, /Example Mail|Passkeys are NOT recoverable|attachments are NOT included|TRASHED/);
   assert.match(html, /retained/);
   assert.doesNotMatch(html, /PRIVATE-PASSKEY-MATERIAL/);
+});
+
+test('autofill URLs are displayed once without redundant JSON content', async () => {
+  const data = fixture();
+  login(data).data.content.autofillUrls = [
+    { url: 'https://example.com', mode: 0 },
+    { url: 'https://secondary.example.com', mode: 1 },
+  ];
+  const backup = await convert(JSON.stringify(data));
+  const fields = backup.vaults[0].entries[0].fields;
+  assert.deepEqual(fields.filter((field) => field.label === 'URL').map((field) => field.value), [
+    'https://example.com',
+    'https://secondary.example.com',
+  ]);
+  assert.ok(fields.every((field) => !field.label.startsWith('Content / additional fields')));
 });
 
 test('invisible Unicode and control characters have a visibly escaped exact password', async () => {
@@ -149,10 +180,182 @@ test('missing optional login fields and empty vaults are accepted', async () => 
   const data = fixture();
   login(data).data.content = {};
   delete login(data).data.extraFields;
+  login(data).aliasEmail = null;
+  login(data).folderId = null;
   data.vaults.empty = { name: 'Empty', items: [] };
   const backup = await convert('\uFEFF' + JSON.stringify(data));
   assert.equal(backup.otpCount, 0);
+  assert.equal(backup.vaults[0].entries[0].folder, '');
+  assert.ok(backup.vaults[0].entries[0].fields.every((field) => field.label !== 'Alias email'));
   assert.match(renderHtml(backup), /Empty vault/);
+});
+
+test('non-login and custom field values are printed literally under their names', async () => {
+  const data = fixture();
+  const item = data.vaults['demo-vault'].items[1];
+  const key = '-----BEGIN-----\nAAAA\n-----END-----\n';
+  item.data.type = 'wifi';
+  item.data.content = {
+    ssid: 'Home', password: 'a\\b"c', security: 2, privateKey: key,
+    sections: [{
+      sectionName: 'Router',
+      sectionFields: [{ fieldName: 'Admin', type: 'hidden', data: { content: 'x\\y' } }],
+    }],
+  };
+  item.data.extraFields = [
+    { fieldName: 'PIN', type: 'hidden', data: { content: '12"34' } },
+    { fieldName: 'Blank', type: 'text', data: { content: '' } },
+    { fieldName: 'Mixed', type: 'text', data: { content: '', extra: 'kept' } },
+    { fieldName: 'Expiry', type: 'timestamp', data: { timestamp: '2030-01-01' } },
+    { fieldName: 'Backup login', type: 'totp', data: { totpUri: 'GEZDGNBVGY3TQOJQ' } },
+  ];
+  const backup = await convert(JSON.stringify(data));
+  const entry = backup.vaults[0].entries[1];
+  const values = Object.fromEntries(entry.fields.map((field) => [field.label, field.value]));
+  delete values.Notes;
+  assert.deepEqual(values, {
+    Ssid: 'Home', Password: 'a\\b"c', Security: '2', 'Private key': key, 'Router / Admin': 'x\\y',
+    'Custom / PIN': '12"34', 'Custom / Blank (empty)': '', 'Custom / Mixed / Extra': 'kept', 'Custom / Expiry / Timestamp': '2030-01-01',
+  });
+  assert.deepEqual(entry.warnings, []);
+  assert.deepEqual(entry.otps.map((otp) => otp.label), ['Custom 2FA / Backup login']);
+  assert.match(renderHtml(backup), /a\\b&quot;c/);
+});
+
+test('invisible characters in custom fields are flagged, ordinary text is not', async () => {
+  const data = fixture();
+  const hidden = 'a\u00a0b\u202ec';
+  login(data).data.extraFields = [
+    { fieldName: 'PIN', type: 'hidden', data: { content: hidden } },
+    { fieldName: 'Address', type: 'text', data: { content: 'One Street\r\nTwo Town' } },
+  ];
+  const entry = (await convert(JSON.stringify(data))).vaults[0].entries[0];
+  const exact = entry.fields.filter((field) => field.label.includes('(JSON string'));
+  assert.equal(exact.length, 1);
+  assert.equal(exact[0].value, '"a\\u00a0b\\u202ec"');
+  assert.equal(entry.warnings.length, 1);
+  assert.match(entry.warnings[0], /Custom \/ PIN/);
+});
+
+test('harmless OTP formatting differences are normalized and the original is kept', async () => {
+  const bare = 'otpauth://totp/Example%20Mail?secret=GEZDGNBVGY3TQOJQ';
+  for (const [value, expected] of [
+    ['gezd gnbv gy3t qojq', bare],
+    ['otpauth://totp/A?secret=GEZDGNBVGY3TQOJQ&algorithm=sha256', 'otpauth://totp/A?secret=GEZDGNBVGY3TQOJQ&algorithm=SHA256'],
+    ['OTPAUTH://TOTP/A?secret=GEZDGNBVGY3TQOJQ', 'otpauth://totp/A?secret=GEZDGNBVGY3TQOJQ'],
+    ['otpauth://totp/My Bank:a?secret=GEZD GNBV%20GY3T+QOJQ&issuer=My Bank', 'otpauth://totp/My%20Bank:a?secret=GEZDGNBVGY3TQOJQ&issuer=My%20Bank'],
+  ]) {
+    const data = fixture();
+    login(data).data.content.totpUri = value;
+    const entry = (await convert(JSON.stringify(data))).vaults[0].entries[0];
+    assert.equal(entry.otps.length, 1, value);
+    assert.equal(decode(entry.otps[0]), expected);
+    assert.equal(entry.fields.find((field) => field.label.includes('original value')).value, value);
+    assert.deepEqual(entry.warnings, []);
+  }
+  const untouched = (await convert(JSON.stringify(demo))).vaults[0].entries[0];
+  assert.equal(decode(untouched.otps[0]), login(demo).data.content.totpUri);
+  assert.ok(untouched.fields.every((field) => !field.label.includes('original value')));
+});
+
+test('null OTPs are absent; odd states and missing folders only warn', async () => {
+  const convertLogin = async (mutate) => {
+    const data = fixture();
+    mutate(login(data), data.vaults['demo-vault']);
+    const backup = await convert(JSON.stringify(data));
+    assert.equal(backup.itemCount, 2);
+    return backup.vaults[0].entries[0];
+  };
+  const noOtp = await convertLogin((item) => { item.data.content.totpUri = null; });
+  assert.equal(noOtp.otps.length, 0);
+  assert.deepEqual(noOtp.warnings, []);
+  for (const state of [null, 3]) {
+    const entry = await convertLogin((item) => { item.state = state; });
+    assert.equal(entry.warnings.length, 1);
+    assert.match(entry.warnings[0], /item state/);
+  }
+  for (const [mutate, folder] of [
+    [(item) => { item.folderId = 'gone'; }, ''],
+    [(_, vault) => { delete vault.folders; }, ''],
+    [(_, vault) => { vault.folders[0].parentFolderId = 'gone'; }, 'Accounts'],
+  ]) {
+    const entry = await convertLogin(mutate);
+    assert.equal(entry.folder, folder);
+    assert.equal(entry.warnings.length, 1);
+    assert.match(entry.warnings[0], /Folder information is incomplete/);
+  }
+});
+
+test('all warnings are listed at the end with their entry number', async () => {
+  const data = fixture();
+  login(data).data.content.passkeys = [{}];
+  const note = data.vaults['demo-vault'].items[1];
+  note.files = ['a.pdf'];
+  note.data.metadata.name = '<b>Note</b>';
+  const html = renderHtml(await convert(JSON.stringify(data)));
+  const list = html.slice(html.indexOf('All warnings (2)'));
+  assert.ok(html.indexOf('All warnings (2)') > html.lastIndexOf('</article>'));
+  assert.match(list, /1\. <strong>Example Mail<\/strong>.*Passkeys are NOT/);
+  assert.match(list, /2\. <strong>&lt;b&gt;Note&lt;\/b&gt;<\/strong>.*attachments are NOT/);
+  assert.match(renderHtml(await convert(JSON.stringify(demo))), /No warnings\./);
+});
+
+test('OTP list contains only URLs and QR codes, and names OTPs without a QR code', async () => {
+  const data = fixture();
+  const note = data.vaults['demo-vault'].items[1];
+  note.data.extraFields = [{ fieldName: 'x', type: 'totp', data: { totpUri: 'GEZDGNBVGY3TQOJQ' } }];
+  const broken = structuredClone(login(demo));
+  broken.data.content.urls = ['https://broken.example/?a=1&b=<2>'];
+  broken.data.content.totpUri = 'steam://BROKEN-VALUE';
+  data.vaults['demo-vault'].items.push(broken);
+  const backup = await convert(JSON.stringify(data));
+  const html = renderOtpHtml(backup);
+  assert.equal(html.match(/<img /g).length, 2);
+  for (const otp of backup.vaults[0].entries.flatMap((entry) => entry.otps)) assert.ok(html.includes(otp.image));
+  assert.match(html, /<figcaption>https:\/\/example\.com<\/figcaption>/);
+  assert.match(html, /<figcaption>Emergency instructions<\/figcaption>/);
+  assert.match(html, /No QR code possible \(1\)[^]*<li>https:\/\/broken\.example\/\?a=1&amp;b=&lt;2&gt;<\/li>/);
+  assert.doesNotMatch(html, /Fake-Only|alice|GEZDGNBV|DEMO-1111|FAKE CREDENTIALS|Example Mail|BROKEN-VALUE/);
+});
+
+test('CLI --OTP writes the OTP list and refuses exports without OTPs', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'proton-paper-test-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const input = join(dir, 'input.json');
+  await writeFile(input, JSON.stringify(demo));
+  for (const flag of ['--OTP', '--otp']) {
+    const output = join(dir, `list${flag === '--OTP' ? 1 : 2}.html`);
+    const result = spawnSync(process.execPath, [command, input, '-o', output, flag], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /OTP list: 1 QR codes/);
+    assert.match(await readFile(output, 'utf8'), /OTP setup codes \(1\)/);
+  }
+  const data = fixture();
+  login(data).data.content.totpUri = '';
+  await writeFile(input, JSON.stringify(data));
+  const output = join(dir, 'none.html');
+  const result = spawnSync(process.execPath, [command, input, '-o', output, '--OTP'], { encoding: 'utf8' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /no OTP entries/);
+  await assert.rejects(readFile(output), { code: 'ENOENT' });
+});
+
+test('CLI rejects input that is not valid UTF-8 and accepts a UTF-8 BOM', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'proton-paper-test-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const input = join(dir, 'input.json');
+  const output = join(dir, 'backup.html');
+  const data = fixture();
+  login(data).data.content.password = 'F\u00e4ke';
+  await writeFile(input, Buffer.from(JSON.stringify(data), 'latin1'));
+  const rejected = spawnSync(process.execPath, [command, input, '-o', output], { encoding: 'utf8' });
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stderr, /not valid UTF-8/);
+  await assert.rejects(readFile(output), { code: 'ENOENT' });
+  await writeFile(input, '\uFEFF' + JSON.stringify(data));
+  const accepted = spawnSync(process.execPath, [command, input, '-o', output], { encoding: 'utf8' });
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.match(await readFile(output, 'utf8'), /F\u00e4ke/);
 });
 
 test('CLI creates output, refuses overwrites and leaves no output after validation failure', async (t) => {
